@@ -1,0 +1,482 @@
+//@version=5
+// ════════════════════════════════════════════════════════════════════════════
+//  EMA 9 × VWAP Crossover & Retest  —  FTMO-compliant strategy (5-minute)
+// ────────────────────────────────────────────────────────────────────────────
+//  ENTRY (long — short is the mirror image)
+//    1. EMA 9 crossed above VWAP on this bar or within the last N bars,
+//       and EMA 9 is still above VWAP.
+//    2. Retest: the low came back to within a buffer of EMA 9 or VWAP
+//       (on the trigger candle or the last few candles, after the cross).
+//    3. Trigger: bullish candle (close > open) closing above EMA 9 AND VWAP.
+//    4. Market entry on the close of the trigger candle
+//       (process_orders_on_close = true).
+//
+//  EXITS
+//    • Stop: just beyond VWAP when the entry is near VWAP, otherwise beyond
+//      the trigger-bar / swing extreme, plus a buffer (ATR, pips or %).
+//    • TP1 at 1.5 R closes 50 % of the position.
+//    • Runner: stop → breakeven and/or trailed along EMA 9, closed when a
+//      candle closes on the wrong side of EMA 9 / VWAP (optional hard TP2).
+//
+//  FTMO PROTECTION
+//    • Position size from % risk (converted to the account currency).
+//    • Max daily loss, reset at midnight Europe/Prague (FTMO's day).
+//    • Max total loss, static from the initial balance (FTMO's rule).
+//    • Max trades per day, session filter, end-of-day / Friday flattening.
+//    • Max-extension-from-VWAP filter.
+//    • Optional pre-trade check: never open a trade whose full stop-out
+//      would breach the daily or total limit.
+//
+//  ALERTS  (one alert drives everything)
+//    Add alert → Condition: this strategy →
+//    "Order fills and alert() function calls" → Message:
+//        {{strategy.order.alert_message}}
+//    Order fills send the alert_message built below (entry, TP1 partial,
+//    close). alert() calls send stop-loss updates and risk events.
+//    Note: alertcondition() only works in indicators, not in strategies.
+// ════════════════════════════════════════════════════════════════════════════
+strategy(title = "EMA9 x VWAP Retest [FTMO 5m]",
+     shorttitle              = "EMA9-VWAP FTMO",
+     overlay                 = true,
+     initial_capital         = 100000,
+     currency                = currency.USD,
+     default_qty_type        = strategy.fixed,
+     default_qty_value       = 1,
+     pyramiding              = 0,
+     process_orders_on_close = true,
+     calc_on_every_tick      = false,
+     calc_on_order_fills     = false,
+     margin_long             = 1,
+     margin_short            = 1,
+     commission_type         = strategy.commission.percent,
+     commission_value        = 0.0,
+     slippage                = 0)
+
+// ═══════════════════════════════ INPUTS ═════════════════════════════════════
+G_SIG   = "1 · Signal (EMA 9 / VWAP)"
+G_SL    = "2 · Stop loss & take profit"
+G_RUN   = "3 · Runner management (after TP1)"
+G_RISK  = "4 · FTMO risk management"
+G_TIME  = "5 · Session & time filters"
+G_FILT  = "6 · Entry filters"
+G_ALERT = "7 · Alerts / automation"
+G_VIS   = "8 · Visuals"
+
+// ── 1 · Signal ──
+enforceTF      = input.bool(true, "Require 5-minute chart", group = G_SIG, tooltip = "Stops the script with an error on any timeframe other than 5 minutes.")
+emaLen         = input.int(9, "EMA length", minval = 1, group = G_SIG)
+atrLen         = input.int(14, "ATR length", minval = 1, group = G_SIG)
+crossLookback  = input.int(10, "Crossover valid for N bars", minval = 0, group = G_SIG, tooltip = "0 = the crossover must happen on the trigger candle itself. 10 = the cross may be up to 10 bars (50 minutes) old.")
+retestLookback = input.int(1, "Retest within last N bars", minval = 0, group = G_SIG, tooltip = "0 = the trigger candle itself must retest EMA 9 / VWAP. 1 = the trigger candle or the one before it.")
+retestUnit     = input.string("ATR", "Retest buffer", options = ["ATR", "Pips/Ticks", "Percent"], inline = "rt", group = G_SIG)
+retestVal      = input.float(0.20, "", minval = 0.0, step = 0.05, inline = "rt", group = G_SIG, tooltip = "How close the wick must come to EMA 9 or VWAP to count as a retest. Pips/Ticks = pips on forex, ticks (mintick) on everything else.")
+onePerCross    = input.bool(false, "Only one trade per crossover", group = G_SIG)
+
+// ── 2 · Stop loss & take profit ──
+nearVwapAtr = input.float(0.5, "Entry 'near VWAP' within (ATR)", minval = 0.0, step = 0.1, group = G_SL, tooltip = "If |close − VWAP| ≤ this × ATR, the stop goes beyond VWAP. Otherwise it goes beyond the trigger-bar / swing extreme.")
+slUnit      = input.string("ATR", "SL buffer", options = ["ATR", "Pips/Ticks", "Percent"], inline = "slb", group = G_SL)
+slVal       = input.float(0.10, "", minval = 0.0, step = 0.05, inline = "slb", group = G_SL)
+swingLen    = input.int(3, "Swing lookback (1 = trigger bar only)", minval = 1, group = G_SL)
+minSlAtr    = input.float(0.30, "Min stop distance (ATR)", minval = 0.0, step = 0.05, group = G_SL, tooltip = "Prevents tiny stops that would create oversized positions.")
+maxSlAtr    = input.float(3.0, "Max stop distance (ATR, 0 = off)", minval = 0.0, step = 0.1, group = G_SL, tooltip = "Setups that need a wider stop are skipped.")
+tp1RR       = input.float(1.5, "TP1 at R multiple", minval = 0.1, step = 0.1, group = G_SL)
+tp1Pct      = input.float(50.0, "TP1 closes % of position", minval = 1.0, maxval = 100.0, step = 5.0, group = G_SL)
+tp2RR       = input.float(0.0, "Runner hard TP at R (0 = none)", minval = 0.0, step = 0.5, group = G_SL)
+
+// ── 3 · Runner management ──
+trailMode    = input.string("Breakeven + EMA trail", "Stop after TP1", options = ["Breakeven + EMA trail", "Breakeven only", "EMA trail only", "None"], group = G_RUN)
+beOffsetR    = input.float(0.05, "Breakeven offset (R)", minval = 0.0, step = 0.05, group = G_RUN, tooltip = "Small profit locked in at breakeven to cover spread and commission.")
+trailBufAtr  = input.float(0.10, "EMA trail buffer (ATR)", minval = 0.0, step = 0.05, group = G_RUN)
+exitLevel    = input.string("EMA 9", "Trend exit on close beyond", options = ["EMA 9", "VWAP", "EMA 9 or VWAP", "Off"], group = G_RUN)
+trendExitPre = input.bool(false, "Trend exit also before TP1", group = G_RUN)
+
+// ── 4 · FTMO risk management ──
+riskPct      = input.float(0.5, "Risk per trade (%)", minval = 0.01, maxval = 5.0, step = 0.05, group = G_RISK)
+riskBase     = input.string("Equity", "Risk % of", options = ["Equity", "Initial balance", "Day-start balance"], group = G_RISK)
+dailyLossPct = input.float(4.5, "Max daily loss (%)", minval = 0.1, maxval = 20.0, step = 0.1, group = G_RISK, tooltip = "FTMO's limit is 5%. Keep a safety margin.")
+dailyBase    = input.string("Lower of both (safest)", "Daily loss % of", options = ["Lower of both (safest)", "Initial balance (FTMO rule)", "Day-start balance"], group = G_RISK, tooltip = "FTMO: Max Daily Loss = 5% of the INITIAL balance, measured from the balance at midnight CE(S)T. 'Lower of both' is never looser than either definition.")
+closeOnDaily = input.bool(true, "Flatten positions when daily limit is hit", group = G_RISK)
+totalLossPct = input.float(9.0, "Max total loss (%) of initial balance", minval = 0.5, maxval = 50.0, step = 0.5, group = G_RISK, tooltip = "FTMO's limit is 10%. All trading stops for good once equity reaches this floor.")
+maxTrades    = input.int(3, "Max trades per day", minval = 1, group = G_RISK)
+preBreach    = input.bool(true, "Skip trades whose stop-out would breach a limit", group = G_RISK)
+intrabarDD   = input.bool(true, "Check limits with intrabar worst case", group = G_RISK, tooltip = "Uses the bar's adverse extreme (low for longs, high for shorts) to estimate floating equity, closer to FTMO's real-time monitoring.")
+ddTz         = input.string("Europe/Prague", "Trading-day reset timezone", group = G_RISK, tooltip = "FTMO resets the daily loss at midnight CE(S)T = Europe/Prague. Also resets the trades-per-day counter.")
+useTarget    = input.bool(false, "Stop after profit target (%)", inline = "tg", group = G_RISK)
+targetPct    = input.float(10.0, "", minval = 0.5, step = 0.5, inline = "tg", group = G_RISK)
+maxLev       = input.float(30.0, "Max leverage (notional / equity, 0 = off)", minval = 0.0, step = 1.0, group = G_RISK)
+qtyStepIn    = input.float(0.0, "Quantity step (0 = auto)", minval = 0.0, group = G_RISK, tooltip = "Order size is rounded DOWN to this step. Auto: forex 1,000 units (0.01 lot), futures & stocks 1, everything else unrounded.")
+
+// ── 5 · Session & time ──
+useSession = input.bool(true, "Only open trades inside session", group = G_TIME)
+sessStr    = input.session("0800-2000:23456", "Session", group = G_TIME)
+sessTz     = input.string("UTC", "Session timezone", group = G_TIME, tooltip = "e.g. UTC, Europe/London, America/New_York. Also used for the end-of-day and Friday flatten times.")
+closeEod   = input.bool(false, "Flatten at end of day (HH:MM)", inline = "eod", group = G_TIME)
+eodHour    = input.int(20, "", minval = 0, maxval = 23, inline = "eod", group = G_TIME)
+eodMin     = input.int(0, ":", minval = 0, maxval = 59, inline = "eod", group = G_TIME)
+closeWknd  = input.bool(true, "Flatten on Friday (HH:MM)", inline = "wk", group = G_TIME)
+friHour    = input.int(20, "", minval = 0, maxval = 23, inline = "wk", group = G_TIME)
+friMin     = input.int(30, ":", minval = 0, maxval = 59, inline = "wk", group = G_TIME)
+
+// ── 6 · Entry filters ──
+useMaxDist  = input.bool(true, "Max distance from VWAP", inline = "md", group = G_FILT)
+maxDistUnit = input.string("ATR", "", options = ["ATR", "Percent"], inline = "md", group = G_FILT)
+maxDistVal  = input.float(1.5, "", minval = 0.0, step = 0.1, inline = "md", group = G_FILT, tooltip = "Skip entries when the trigger candle closes further than this from VWAP (over-extended).")
+
+// ── 7 · Alerts / automation ──
+alertFmt       = input.string("JSON", "Message format", options = ["JSON", "PineConnector"], group = G_ALERT)
+pcLicense      = input.string("YOUR-LICENSE-ID", "PineConnector license ID", group = G_ALERT)
+brokerSym      = input.string("", "Broker symbol (blank = chart ticker)", group = G_ALERT)
+passphrase     = input.string("", "JSON passphrase (optional)", group = G_ALERT)
+lotUnitsIn     = input.float(0.0, "Units per lot for JSON 'lots' (0 = auto)", minval = 0.0, group = G_ALERT, tooltip = "Auto: 100,000 on forex, 1 on everything else.")
+sendSlAlerts   = input.bool(true, "Send stop-loss update alerts", group = G_ALERT)
+sendRiskAlerts = input.bool(true, "Send risk-event alerts (JSON only)", group = G_ALERT)
+
+// ── 8 · Visuals ──
+showLevels   = input.bool(true, "Entry / SL / TP lines", group = G_VIS)
+showSignals  = input.bool(true, "Entry markers", group = G_VIS)
+showBlocked  = input.bool(true, "Mark setups blocked by risk rules", group = G_VIS)
+showCrosses  = input.bool(false, "Mark EMA / VWAP crossovers", group = G_VIS)
+shadeSession = input.bool(true, "Shade outside session", group = G_VIS)
+showDash     = input.bool(true, "FTMO dashboard", group = G_VIS)
+
+// ═══════════════════════════════ GUARDS ═════════════════════════════════════
+if enforceTF and timeframe.period != "5"
+    runtime.error("EMA9 x VWAP Retest is built for the 5-minute chart. Switch to 5m or untick 'Require 5-minute chart'.")
+
+// ═════════════════════════════ INDICATORS ═══════════════════════════════════
+float vwap_val = ta.vwap(hlc3)
+float ema9     = ta.ema(close, emaLen)
+float atrVal   = ta.atr(atrLen)
+float swingLo  = ta.lowest(low, swingLen)
+float swingHi  = ta.highest(high, swingLen)
+float pipSize  = syminfo.type == "forex" ? syminfo.mintick * 10 : syminfo.mintick
+
+float cumVol = ta.cum(nz(volume))
+if barstate.islast and cumVol == 0
+    runtime.error("This symbol/feed has no volume, so VWAP is undefined. Use a feed that provides (tick) volume.")
+
+// ═══════════════════════════════ HELPERS ════════════════════════════════════
+// Converts a buffer setting (ATR multiple, pips/ticks or percent) to a price distance.
+f_dist(string unit, float value) =>
+    unit == "ATR" ? value * atrVal : unit == "Pips/Ticks" ? value * pipSize : close * value / 100.0
+
+string STRAT_TAG   = "EMA9_VWAP_FTMO"
+string symOut      = brokerSym != "" ? brokerSym : syminfo.ticker
+string passPart    = passphrase != "" ? ',"passphrase":"' + passphrase + '"' : ""
+float  unitsPerLot = lotUnitsIn > 0 ? lotUnitsIn : syminfo.type == "forex" ? 100000.0 : 1.0
+
+f_px(float v) =>
+    str.tostring(v, format.mintick)
+
+f_qty(float v) =>
+    str.tostring(v, "0.########")
+
+f_side(int dir) =>
+    dir == 1 ? "long" : "short"
+
+// Entry message. PineConnector: sl/tp are prices (set the EA's target type to price),
+// risk= is interpreted by the EA's volume type (e.g. % of balance).
+f_entryMsg(int dir, float qty, float price, float sl, float tp1, float tp2) =>
+    string m = ""
+    if alertFmt == "PineConnector"
+        m := pcLicense + "," + (dir == 1 ? "buy" : "sell") + "," + symOut + ",risk=" + str.tostring(riskPct) + ",sl=" + f_px(sl)
+        if not na(tp2)
+            m := m + ",tp=" + f_px(tp2)
+    else
+        m := '{"action":"' + (dir == 1 ? "buy" : "sell") + '","symbol":"' + symOut + '","qty":' + f_qty(qty) + ',"lots":' + f_qty(qty / unitsPerLot)
+        m := m + ',"entry":' + f_px(price) + ',"sl":' + f_px(sl) + ',"tp1":' + f_px(tp1) + ',"tp1_close_pct":' + str.tostring(tp1Pct)
+        m := m + ',"tp2":' + (na(tp2) ? "null" : f_px(tp2)) + ',"risk_pct":' + str.tostring(riskPct) + passPart + ',"strategy":"' + STRAT_TAG + '"}'
+    m
+
+// Partial close at TP1. PineConnector: closelongpct uses the EA's "Partial Close %" setting (set it to 50).
+f_partialMsg(int dir, float price) =>
+    alertFmt == "PineConnector" ? pcLicense + "," + (dir == 1 ? "closelongpct" : "closeshortpct") + "," + symOut : '{"action":"close_partial","side":"' + f_side(dir) + '","symbol":"' + symOut + '","close_pct":' + str.tostring(tp1Pct) + ',"price":' + f_px(price) + passPart + ',"strategy":"' + STRAT_TAG + '"}'
+
+// Full close of whatever is left of the position.
+f_closeMsg(int dir, string reason) =>
+    alertFmt == "PineConnector" ? pcLicense + "," + (dir == 1 ? "closelong" : "closeshort") + "," + symOut : '{"action":"close","side":"' + f_side(dir) + '","symbol":"' + symOut + '","reason":"' + reason + '"' + passPart + ',"strategy":"' + STRAT_TAG + '"}'
+
+// Stop-loss modification (breakeven / trail).
+f_slMsg(int dir, float sl) =>
+    alertFmt == "PineConnector" ? pcLicense + "," + (dir == 1 ? "newsltplong" : "newsltpshort") + "," + symOut + ",sl=" + f_px(sl) : '{"action":"update_sl","side":"' + f_side(dir) + '","symbol":"' + symOut + '","sl":' + f_px(sl) + passPart + ',"strategy":"' + STRAT_TAG + '"}'
+
+// Informational risk event (JSON only).
+f_riskMsg(string evt, float eq, float floorLvl) =>
+    '{"action":"risk_event","event":"' + evt + '","symbol":"' + symOut + '","equity":' + str.tostring(eq, "0.00") + ',"floor":' + str.tostring(floorLvl, "0.00") + passPart + ',"strategy":"' + STRAT_TAG + '"}'
+
+// Dashboard row.
+f_row(table t, int r, string k, string v, color c) =>
+    table.cell(t, 0, r, k, text_color = color.silver, text_halign = text.align_left, text_size = size.small)
+    table.cell(t, 1, r, v, text_color = c, text_halign = text.align_right, text_size = size.small)
+
+// ══════════════════════════════ SIGNALS ═════════════════════════════════════
+bool bullX     = ta.crossover(ema9, vwap_val)
+bool bearX     = ta.crossunder(ema9, vwap_val)
+int  barsBullX = nz(ta.barssince(bullX), 100000)
+int  barsBearX = nz(ta.barssince(bearX), 100000)
+int  bullXBar  = nz(ta.valuewhen(bullX, bar_index, 0), -1)
+int  bearXBar  = nz(ta.valuewhen(bearX, bar_index, 0), -1)
+
+// Retest: wick reaches within the buffer of EMA 9 or VWAP.
+float retestBuf  = f_dist(retestUnit, retestVal)
+bool  longTouch  = low <= ema9 + retestBuf or low <= vwap_val + retestBuf
+bool  shortTouch = high >= ema9 - retestBuf or high >= vwap_val - retestBuf
+int   barsLTouch = nz(ta.barssince(longTouch), 100000)
+int   barsSTouch = nz(ta.barssince(shortTouch), 100000)
+
+// Max-extension filter.
+float extLimit = maxDistUnit == "ATR" ? maxDistVal * atrVal : close * maxDistVal / 100.0
+bool  extOk    = not useMaxDist or math.abs(close - vwap_val) <= extLimit
+
+var int lastLongXBar  = -1
+var int lastShortXBar = -1
+
+bool longTrend    = ema9 > vwap_val and barsBullX <= crossLookback
+bool longRetest   = barsLTouch <= retestLookback and barsLTouch <= barsBullX
+bool longTrigger  = close > open and close > ema9 and close > vwap_val
+bool longFresh    = not onePerCross or bullXBar != lastLongXBar
+bool longSetup    = longTrend and longRetest and longTrigger and extOk and longFresh
+
+bool shortTrend   = ema9 < vwap_val and barsBearX <= crossLookback
+bool shortRetest  = barsSTouch <= retestLookback and barsSTouch <= barsBearX
+bool shortTrigger = close < open and close < ema9 and close < vwap_val
+bool shortFresh   = not onePerCross or bearXBar != lastShortXBar
+bool shortSetup   = shortTrend and shortRetest and shortTrigger and extOk and shortFresh
+
+// Trend-exit conditions for the runner.
+bool longBreak  = exitLevel == "EMA 9" ? close < ema9 : exitLevel == "VWAP" ? close < vwap_val : exitLevel == "EMA 9 or VWAP" ? (close < ema9 or close < vwap_val) : false
+bool shortBreak = exitLevel == "EMA 9" ? close > ema9 : exitLevel == "VWAP" ? close > vwap_val : exitLevel == "EMA 9 or VWAP" ? (close > ema9 or close > vwap_val) : false
+
+// ═════════════════════════ ACCOUNT & FTMO STATE ═════════════════════════════
+float initCap = strategy.initial_capital
+float balance = initCap + strategy.netprofit                       // closed P&L only
+float fxRate  = nz(strategy.convert_to_account(1.0), 1.0)          // symbol ccy → account ccy
+float ptValue = syminfo.pointvalue * (fxRate > 0 ? fxRate : 1.0)   // account ccy per 1.0 price move per unit
+float posSize = strategy.position_size
+int   posDir  = posSize > 0 ? 1 : posSize < 0 ? -1 : 0
+
+// FTMO trading day (midnight Europe/Prague by default).
+int  dayId  = year(time, ddTz) * 10000 + month(time, ddTz) * 100 + dayofmonth(time, ddTz)
+bool newDay = bar_index == 0 or dayId != dayId[1]
+
+var float dayStartBal = initCap
+var int   tradesToday = 0
+var bool  dailyLocked = false
+var bool  totalHalted = false
+
+if newDay
+    dayStartBal := nz(balance[1], initCap)
+    tradesToday := 0
+    dailyLocked := false
+
+float dailyLimitAmt = switch dailyBase
+    "Initial balance (FTMO rule)" => initCap * dailyLossPct / 100.0
+    "Day-start balance"           => dayStartBal * dailyLossPct / 100.0
+    => math.min(initCap, dayStartBal) * dailyLossPct / 100.0
+float dailyFloor = dayStartBal - dailyLimitAmt
+float totalFloor = initCap * (1.0 - totalLossPct / 100.0)
+
+// Equity used for limit checks (optionally at the bar's adverse extreme).
+float adverseMove = posSize > 0 ? close - low : posSize < 0 ? high - close : 0.0
+float equityChk   = strategy.equity - (intrabarDD ? adverseMove * math.abs(posSize) * ptValue : 0.0)
+
+bool dailyHitNow = not dailyLocked and equityChk <= dailyFloor
+bool totalHitNow = not totalHalted and equityChk <= totalFloor
+if dailyHitNow
+    dailyLocked := true
+if totalHitNow
+    totalHalted := true
+
+bool targetReached = useTarget and balance >= initCap * (1.0 + targetPct / 100.0)
+
+// Session and flatten times.
+bool inSession = not useSession or not na(time(timeframe.period, sessStr, sessTz))
+int  closeMins = hour(time_close, sessTz) * 60 + minute(time_close, sessTz)
+bool eodNow    = closeEod and closeMins >= eodHour * 60 + eodMin
+bool fridayNow = closeWknd and dayofweek(time_close, sessTz) == dayofweek.friday and closeMins >= friHour * 60 + friMin
+
+// ═══════════════════════════ TRADE STATE ════════════════════════════════════
+var int   tDir      = 0
+var int   tEntryBar = na
+var float tEntry    = na
+var float tStop     = na
+var float tTp1      = na
+var float tTp2      = na
+var float tRisk     = na
+var float tQty      = na
+var bool  tTp1Done  = false
+
+// The trade is fully closed (stop, target, trend exit, forced exit) → reset.
+if tDir != 0 and posSize == 0 and bar_index > tEntryBar
+    tDir     := 0
+    tEntry   := na
+    tStop    := na
+    tTp1     := na
+    tTp2     := na
+    tRisk    := na
+    tQty     := na
+    tTp1Done := false
+
+bool inTrade = tDir != 0 and posSize != 0
+if inTrade
+    tEntry := strategy.position_avg_price
+
+// TP1 detection: a partial fill happened, the size shrank, or price reached TP1.
+bool closedMore = strategy.closedtrades > strategy.closedtrades[1]
+bool tp1Now     = false
+if inTrade and not tTp1Done and bar_index > tEntryBar
+    bool sizeCut = math.abs(posSize) < tQty * (1.0 - 0.5 * tp1Pct / 100.0)
+    bool touched = tDir == 1 ? high >= tTp1 : low <= tTp1
+    if closedMore or sizeCut or touched
+        tTp1Done := true
+        tp1Now   := true
+
+// ═════════════════════════ POSITION MANAGEMENT ══════════════════════════════
+string closeReason = totalHalted ? "Max total loss" : dailyLocked and closeOnDaily ? "Daily loss limit" : fridayNow ? "Weekend flat" : eodNow ? "EOD flat" : ""
+bool   forceExit   = posSize != 0 and closeReason != ""
+
+if forceExit
+    // Hard risk / time exits take priority over everything else.
+    strategy.close_all(comment = closeReason, alert_message = f_closeMsg(posDir, closeReason))
+else if inTrade and (tTp1Done or trendExitPre) and ((tDir == 1 and longBreak) or (tDir == -1 and shortBreak))
+    // Candle closed on the wrong side of EMA 9 / VWAP → close the runner.
+    strategy.close(tDir == 1 ? "Long" : "Short", comment = "Trend exit", alert_message = f_closeMsg(tDir, "Trend exit"))
+else if inTrade and tTp1Done and trailMode != "None"
+    // After TP1: breakeven and/or EMA 9 trail. The stop only ever tightens.
+    float be      = tEntry + tDir * beOffsetR * tRisk
+    float emaStop = ema9 - tDir * trailBufAtr * atrVal
+    float cand    = trailMode == "Breakeven only" ? be : trailMode == "EMA trail only" ? emaStop : tDir == 1 ? math.max(be, emaStop) : math.min(be, emaStop)
+    float newStop = tDir == 1 ? math.max(tStop, cand) : math.min(tStop, cand)
+    if newStop != tStop
+        tStop := newStop
+        strategy.exit(tDir == 1 ? "L-Run" : "S-Run", tDir == 1 ? "Long" : "Short", stop = tStop, limit = tTp2, comment_profit = "TP2", comment_loss = "BE/Trail", alert_message = f_closeMsg(tDir, "Runner stop"))
+        if sendSlAlerts
+            alert(f_slMsg(tDir, tStop), alert.freq_once_per_bar_close)
+
+// ═══════════════════════════════ ENTRIES ════════════════════════════════════
+float qtyStep = qtyStepIn > 0 ? qtyStepIn : syminfo.type == "forex" ? 1000.0 : syminfo.type == "futures" or syminfo.type == "stock" ? 1.0 : 0.0
+
+bool flat     = posSize == 0 and tDir == 0
+bool riskOk   = not dailyLocked and not totalHalted and not targetReached
+bool timeOk   = inSession and not eodNow and not fridayNow
+bool countOk  = tradesToday < maxTrades
+bool canEnter = flat and riskOk and timeOk and countOk
+
+bool enteredL     = false
+bool enteredS     = false
+bool blockedSetup = false
+
+if (longSetup or shortSetup) and flat
+    if not canEnter
+        // Valid setup inside trading hours, but a risk rule says no.
+        blockedSetup := timeOk
+    else
+        int   dir     = longSetup ? 1 : -1
+        float entryPx = close
+        bool  nearV   = math.abs(close - vwap_val) <= nearVwapAtr * atrVal
+        float slBuf   = f_dist(slUnit, slVal)
+        // Dynamic stop: beyond VWAP if the entry is near it, else beyond the swing extreme.
+        float slPx    = dir == 1 ? (nearV ? math.min(vwap_val, low) - slBuf : swingLo - slBuf) : (nearV ? math.max(vwap_val, high) + slBuf : swingHi + slBuf)
+        float dist    = math.abs(entryPx - slPx)
+        float minDist = minSlAtr * atrVal
+        if dist < minDist
+            dist := minDist
+            slPx := entryPx - dir * dist
+        bool slOk = dist > 0 and (maxSlAtr <= 0 or dist <= maxSlAtr * atrVal)
+
+        // Position size from % risk, capped by leverage, rounded down to a tradable step.
+        float riskBaseAmt = riskBase == "Initial balance" ? initCap : riskBase == "Day-start balance" ? dayStartBal : strategy.equity
+        float riskAmt     = riskBaseAmt * riskPct / 100.0
+        float qty         = riskAmt / (dist * ptValue)
+        if maxLev > 0
+            qty := math.min(qty, strategy.equity * maxLev / (entryPx * ptValue))
+        if qtyStep > 0
+            qty := math.floor(qty / qtyStep) * qtyStep
+
+        // Pre-trade check: a full stop-out must not breach the daily or total floor.
+        float tradeRisk = qty * dist * ptValue
+        bool  roomOk    = not preBreach or (tradeRisk < equityChk - dailyFloor and tradeRisk < equityChk - totalFloor)
+
+        if slOk and roomOk and not na(qty) and qty > 0
+            float tp1 = entryPx + dir * tp1RR * dist
+            float tp2 = tp2RR > 0 ? entryPx + dir * tp2RR * dist : na
+            if dir == 1
+                strategy.entry("Long", strategy.long, qty = qty, comment = "Long", alert_message = f_entryMsg(1, qty, entryPx, slPx, tp1, tp2))
+                strategy.exit("L-TP1", "Long", qty_percent = tp1Pct, limit = tp1, stop = slPx, comment_profit = "TP1", comment_loss = "SL", alert_profit = f_partialMsg(1, tp1), alert_loss = f_closeMsg(1, "Stop loss"))
+                strategy.exit("L-Run", "Long", stop = slPx, limit = tp2, comment_profit = "TP2", comment_loss = "SL", alert_message = f_closeMsg(1, "Stop loss"))
+                lastLongXBar := bullXBar
+                enteredL     := true
+            else
+                strategy.entry("Short", strategy.short, qty = qty, comment = "Short", alert_message = f_entryMsg(-1, qty, entryPx, slPx, tp1, tp2))
+                strategy.exit("S-TP1", "Short", qty_percent = tp1Pct, limit = tp1, stop = slPx, comment_profit = "TP1", comment_loss = "SL", alert_profit = f_partialMsg(-1, tp1), alert_loss = f_closeMsg(-1, "Stop loss"))
+                strategy.exit("S-Run", "Short", stop = slPx, limit = tp2, comment_profit = "TP2", comment_loss = "SL", alert_message = f_closeMsg(-1, "Stop loss"))
+                lastShortXBar := bearXBar
+                enteredS      := true
+            tDir        := dir
+            tEntryBar   := bar_index
+            tEntry      := entryPx
+            tStop       := slPx
+            tTp1        := tp1
+            tTp2        := tp2
+            tRisk       := dist
+            tQty        := qty
+            tTp1Done    := false
+            tradesToday += 1
+        else
+            blockedSetup := true
+
+// ═════════════════════════════ RISK ALERTS ══════════════════════════════════
+if sendRiskAlerts and alertFmt == "JSON"
+    if dailyHitNow
+        alert(f_riskMsg("daily_loss_limit", equityChk, dailyFloor), alert.freq_once_per_bar_close)
+    if totalHitNow
+        alert(f_riskMsg("max_total_loss", equityChk, totalFloor), alert.freq_once_per_bar_close)
+
+// ═══════════════════════════════ VISUALS ════════════════════════════════════
+plot(vwap_val, "VWAP", color = color.new(#FF9800, 0), linewidth = 2)
+plot(ema9, "EMA 9", color = color.new(#2196F3, 0), linewidth = 2)
+
+bool showTrade = showLevels and tDir != 0
+pEntry = plot(showTrade ? tEntry : na, "Entry", color = color.new(color.gray, 0), linewidth = 1, style = plot.style_linebr)
+pStop  = plot(showTrade ? tStop : na, "Stop loss", color = color.new(color.red, 0), linewidth = 2, style = plot.style_linebr)
+pTp1   = plot(showTrade and not tTp1Done ? tTp1 : na, "TP1", color = color.new(color.lime, 0), linewidth = 1, style = plot.style_linebr)
+plot(showTrade ? tTp2 : na, "TP2", color = color.new(color.teal, 0), linewidth = 1, style = plot.style_linebr)
+fill(pEntry, pStop, color = color.new(color.red, 88), title = "Risk zone")
+fill(pEntry, pTp1, color = color.new(color.green, 88), title = "Reward zone")
+
+plotshape(showSignals and enteredL, "Long entry", shape.triangleup, location.belowbar, color.new(color.lime, 0), size = size.small, text = "L", textcolor = color.lime)
+plotshape(showSignals and enteredS, "Short entry", shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.small, text = "S", textcolor = color.red)
+plotshape(showSignals and tp1Now, "TP1 reached", shape.diamond, location.top, color.new(color.green, 0), size = size.tiny)
+plotshape(showBlocked and blockedSetup, "Blocked setup", shape.xcross, location.abovebar, color.new(color.gray, 0), size = size.tiny)
+plotshape(showCrosses and bullX, "Bullish cross", shape.circle, location.belowbar, color.new(color.lime, 40), size = size.tiny)
+plotshape(showCrosses and bearX, "Bearish cross", shape.circle, location.abovebar, color.new(color.red, 40), size = size.tiny)
+
+// Background: dark red = max total loss halt, red = daily limit lock, green = target reached.
+color riskBg = totalHalted ? color.new(color.maroon, 65) : dailyLocked ? color.new(color.red, 85) : targetReached ? color.new(color.green, 88) : na
+bgcolor(riskBg, title = "FTMO limit state")
+bgcolor(shadeSession and useSession and not inSession ? color.new(color.gray, 94) : na, title = "Outside session")
+
+// ══════════════════════════════ DASHBOARD ═══════════════════════════════════
+var table dash = table.new(position.top_right, 2, 9, bgcolor = color.new(#131722, 10), frame_color = color.new(color.gray, 50), frame_width = 1, border_color = color.new(color.gray, 80), border_width = 1)
+
+if showDash and barstate.islast
+    float  eqNow    = strategy.equity
+    float  dayPnl   = eqNow - dayStartBal
+    float  usedPct  = dailyLimitAmt > 0 ? math.max(0.0, -dayPnl) / dailyLimitAmt * 100.0 : 0.0
+    float  bufTotal = eqNow - totalFloor
+    string cur      = " " + strategy.account_currency
+    string status   = totalHalted ? "HALTED · max loss" : dailyLocked ? "LOCKED · daily loss" : targetReached ? "TARGET REACHED" : tradesToday >= maxTrades ? "Max trades today" : not inSession ? "Outside session" : "ACTIVE"
+    color  stCol    = totalHalted or dailyLocked ? color.red : status == "ACTIVE" or targetReached ? color.lime : color.orange
+    string posTxt   = posSize > 0 ? "LONG" : posSize < 0 ? "SHORT" : "Flat"
+    if posSize != 0
+        posTxt := posTxt + (tTp1Done ? " · runner" : " · full size")
+    table.cell(dash, 0, 0, "EMA9 × VWAP", text_color = color.white, text_halign = text.align_left, text_size = size.small, bgcolor = color.new(#2962FF, 20))
+    table.cell(dash, 1, 0, "FTMO guard", text_color = color.white, text_halign = text.align_right, text_size = size.small, bgcolor = color.new(#2962FF, 20))
+    f_row(dash, 1, "Status", status, stCol)
+    f_row(dash, 2, "Equity", str.tostring(eqNow, "#,##0.00") + cur, color.white)
+    f_row(dash, 3, "Day P&L", str.tostring(dayPnl, "#,##0.00") + " (" + str.tostring(dayPnl / initCap * 100.0, "0.00") + "%)", dayPnl >= 0 ? color.lime : color.red)
+    f_row(dash, 4, "Daily limit used", str.tostring(usedPct, "0.0") + "% of " + str.tostring(dailyLimitAmt, "#,##0"), usedPct >= 75 ? color.red : usedPct >= 40 ? color.orange : color.lime)
+    f_row(dash, 5, "Room to max loss", str.tostring(bufTotal, "#,##0") + cur, bufTotal <= initCap * 0.02 ? color.red : color.white)
+    f_row(dash, 6, "Trades today", str.tostring(tradesToday) + " / " + str.tostring(maxTrades), tradesToday >= maxTrades ? color.orange : color.white)
+    f_row(dash, 7, "Risk / trade", str.tostring(riskPct, "0.00") + "%", color.white)
+    f_row(dash, 8, "Position", posTxt, posSize > 0 ? color.lime : posSize < 0 ? color.red : color.gray)

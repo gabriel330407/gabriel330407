@@ -10,6 +10,7 @@ across 8 Forex pairs with Multi-Timeframe analysis.
 | `strategy/wave_bot_strategy.pine` | **Backtest strategy** - historical win rate, PnL, drawdown |
 | `scanner/wave_bot_scanner.pine`   | **8-pair scanner** - one chart watches all pairs, 2-position cap |
 | `indicator/wave_bot_alerts.pine`  | **Per-chart alerts** - detailed per-pair alerts + trailing stop |
+| `strategy/ema9_vwap_retest_ftmo.pine` | **EMA 9 × VWAP retest (5m)** - FTMO risk layer, partial TP, webhook alerts ([docs](strategy/ema9_vwap_retest_ftmo.md)) |
 
 ## 🎯 Strategy Specs
 
