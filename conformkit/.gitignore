@@ -1,0 +1,9 @@
+__pycache__/
+*.egg-info/
+*.db
+outbox/
+demo-output/
+pack/
+leads-scored.csv
+data/kev.json
+.venv/

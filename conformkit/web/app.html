@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ConformKit workspace</title>
+<style>
+/* VOICE work: a plain, exact workspace for the person filling in the compliance file
+   IDEA the same rating label as the landing page, here as the form that prints it
+   PICTURE the live checklist of documents the pack will contain, beside the form
+   COLOUR white, ink #14161a, deep teal #0b5d63, rule grey; night #0d1416
+   TYPE system serif for titles, system sans for text (self-hosted: no font CDN)
+   LAYOUT form left, live document list right; one column on phones */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1416);--ink:light-dark(#14161a,#e6ecee);--muted:light-dark(#555b63,#9fb0b4);--teal:light-dark(#0b5d63,#5cb8bf);--rule:light-dark(#d5d8dc,#263236);--panel:light-dark(#f6f7f8,#121c1f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:-.02em;line-height:1.05;margin:0 0 10px}
+h1{font-size:clamp(32px,4vw,44px)}h2{font-size:26px;margin-top:8px}
+.band{padding:clamp(24px,4vw,48px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+nav{border-bottom:1px solid var(--rule)}nav .wrap{display:flex;gap:18px;align-items:center;padding:12px max(5vw,16px)}
+nav a{color:var(--ink)}.brand{font:700 20px Georgia,serif;text-decoration:none;margin-right:auto}
+.cols{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:32px;align-items:start}
+fieldset{border:1px solid var(--rule);border-radius:12px;padding:16px 18px;margin:0 0 16px;background:var(--panel)}
+legend{font-weight:700;padding:0 6px}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+label{display:block;font-size:14px;font-weight:600;margin:10px 0 5px}
+input,select,textarea{font:16px system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--rule);border-radius:8px;padding:9px 11px;min-height:44px;width:100%}
+.chk{display:flex;gap:8px;align-items:center;font-weight:500}.chk input{width:20px;height:20px;min-height:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border-radius:8px;border:1.5px solid var(--ink);background:var(--ink);color:var(--bg);font:600 15px system-ui,sans-serif;cursor:pointer;text-decoration:none}
+.btn.ghost{background:transparent;color:var(--ink)}
+.btn:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.side{position:sticky;top:16px;border:2.5px solid var(--ink);border-radius:16px;overflow:hidden}
+.side h2{padding:14px 18px 0}
+.docs{list-style:none;margin:0;padding:0 18px 12px}
+.docs li{display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--rule);font-size:14.5px}
+.docs li::before{content:"✓";color:var(--teal);font-weight:700}
+.status{padding:12px 18px;border-top:2.5px solid var(--ink);font-size:14px;min-height:48px}
+.muted{color:var(--muted)}.small{font-size:13.5px}
+pre{overflow-x:auto;background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:12px;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--rule);vertical-align:top}
+.scroll{overflow-x:auto}
+@media(max-width:820px){.cols{grid-template-columns:1fr}.side{position:static}.g2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<nav><div class="wrap"><a class="brand" href="/">ConformKit</a><a href="#pack">Document pack</a><a href="#sbom">SBOM check</a></div></nav>
+<main class="band"><div class="wrap">
+  <h1>Your compliance file</h1>
+  <p class="muted">Fill in what you know; anything left blank is marked "TO COMPLETE" in the drafts. Nothing here is sent anywhere except this server.</p>
+  <div class="cols" id="pack">
+    <form id="f">
+      <fieldset><legend>Company</legend><div class="g2">
+        <div><label for="legal_name">Legal name</label><input id="legal_name" value="Example Devices Ltd"></div>
+        <div><label for="trade_name">Brand</label><input id="trade_name" value="Example Devices"></div>
+        <div><label for="website">Website</label><input id="website" value="https://example-devices.example"></div>
+        <div><label for="security_email">Security contact email</label><input id="security_email" value="security@example-devices.example"></div>
+        <div><label for="address">Address</label><input id="address" value="1 Example Street, Example City"></div>
+        <div><label for="place">Place of signature</label><input id="place" value="Example City"></div>
+        <div><label for="signatory_name">Signatory</label><input id="signatory_name"></div>
+        <div><label for="signatory_title">Signatory role</label><input id="signatory_title"></div>
+        <div><label for="ack_days">Acknowledge reports within (working days)</label><input id="ack_days" type="number" min="1" max="30" value="5"></div>
+        <div><label for="update_days">Status updates at least every (days)</label><input id="update_days" type="number" min="1" max="60" value="14"></div>
+      </div></fieldset>
+      <div id="products"></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button type="button" class="btn ghost" id="add">Add a product</button><button class="btn" type="submit" id="go">Generate the pack (.zip)</button></div>
+      <p class="small muted">Sample values are filled in so you can try it; replace them with yours.</p>
+    </form>
+    <aside class="side" aria-live="polite"><h2>The pack will contain</h2><ul class="docs" id="docs"></ul><div class="status" id="status">Ready.</div></aside>
+  </div>
+
+  <section id="sbom" style="margin-top:48px">
+    <h2>SBOM check</h2>
+    <p class="muted">Upload a CycloneDX or SPDX JSON file. Quality is checked here; vulnerability lookups run only if the server was started with --vuln-lookups.</p>
+    <input type="file" id="sbom-file" accept=".json,application/json" style="max-width:420px">
+    <div id="sbom-out" style="margin-top:16px"></div>
+  </section>
+</div></main>
+<template id="ptpl"><fieldset class="p"><legend>Product</legend><div class="g2">
+  <div><label>Name</label><input data-k="name" value="Hub X2"></div>
+  <div><label>Model</label><input data-k="model" value="HX2-2026"></div>
+  <div style="grid-column:1/-1"><label>Description</label><input data-k="description" value="Smart home hub with Wi-Fi and Zigbee"></div>
+  <div><label>Security updates until (YYYY-MM)</label><input data-k="support_end" value="2031-12" pattern="\d{4}-\d{2}"></div>
+  <div><label>How updates are delivered</label><input data-k="update_mechanism" value="automatic signed over-the-air updates"></div>
+  <div><label class="chk"><input type="checkbox" data-k="EU" checked> Sold in the EU</label><label class="chk"><input type="checkbox" data-k="UK" checked> Sold in the UK</label><label class="chk"><input type="checkbox" data-k="AU"> Sold in Australia</label></div>
+  <div><label class="chk"><input type="checkbox" data-k="consumer" checked> Sold to consumers</label><label class="chk"><input type="checkbox" data-k="radio" checked> Has a radio</label><button type="button" class="btn ghost rm" style="margin-top:8px">Remove</button></div>
+</div></fieldset></template>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function addProduct() {
+  const node = $('ptpl').content.firstElementChild.cloneNode(true);
+  node.querySelector('.rm').addEventListener('click', () => { if (document.querySelectorAll('.p').length > 1) { node.remove(); update(); } });
+  node.addEventListener('input', update);
+  $('products').appendChild(node); update();
+}
+function profile() {
+  const company = {};
+  ['legal_name','trade_name','website','security_email','address','place','signatory_name','signatory_title'].forEach(k => company[k] = $(k).value.trim());
+  company.ack_days = +$('ack_days').value || 5; company.update_days = +$('update_days').value || 14;
+  const products = [...document.querySelectorAll('.p')].map(p => {
+    const v = k => p.querySelector(`[data-k="${k}"]`);
+    return {name: v('name').value.trim() || 'Product', model: v('model').value.trim(), description: v('description').value.trim(),
+      support_end: v('support_end').value.trim(), update_mechanism: v('update_mechanism').value.trim(), kind: 'hardware', connects: true,
+      consumer: v('consumer').checked, radio: v('radio').checked, markets: ['EU','UK','AU'].filter(m => v(m).checked)};
+  });
+  return {company, products};
+}
+function update() {
+  const {company, products} = profile();
+  const docs = [];
+  if (company.security_email) docs.push('.well-known/security.txt (RFC 9116)');
+  docs.push('Vulnerability disclosure policy', 'Security support periods table', 'CRA Article 14 reporting playbook', 'Compliance plan');
+  products.forEach(p => {
+    if (p.markets.includes('UK') && p.consumer) docs.push(p.name + ': UK PSTI statement of compliance');
+    if (p.markets.includes('AU') && p.consumer) docs.push(p.name + ': Australian statement of compliance');
+    if (p.markets.includes('EU')) docs.push(p.name + ': EU declaration of conformity (draft)', p.name + ': CRA Annex II user information', p.name + ': CRA Annex VII technical file outline');
+  });
+  $('docs').innerHTML = docs.map(d => `<li>${esc(d)}</li>`).join('');
+}
+$('add').addEventListener('click', addProduct);
+$('f').addEventListener('input', update);
+$('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('go').disabled = true; $('status').textContent = 'Generating…';
+  try {
+    const res = await fetch('/api/pack', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({profile: profile()})});
+    if (!res.ok) throw new Error((await res.json()).error || 'failed');
+    const url = URL.createObjectURL(await res.blob());
+    $('status').innerHTML = `Done. <a href="${url}" download="conformkit-pack.zip">Download conformkit-pack.zip</a> and review every draft before use.`;
+  } catch (err) { $('status').textContent = 'Could not generate the pack: ' + err.message; }
+  $('go').disabled = false;
+});
+$('sbom-file').addEventListener('change', async e => {
+  const file = e.target.files[0]; if (!file) return;
+  const out = $('sbom-out'); out.textContent = 'Reading ' + file.name + '…';
+  try {
+    const sbom = JSON.parse(await file.text());
+    const res = await fetch('/api/sbom', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({sbom, check: true})});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error);
+    const q = data.quality, v = data.vulnerabilities;
+    out.innerHTML = `<p><b>${esc(data.sbom.format)} ${esc(data.sbom.spec_version)}</b>: ${q.components} components, quality ${q.score}/100.</p>` +
+      (q.issues.length ? `<ul>${q.issues.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '<p>No quality issues found.</p>') +
+      (v ? `<p><b>${v.stats.alerts}</b> known vulnerabilities, <b>${v.stats.known_exploited}</b> on exploited lists.</p><div class="scroll"><table><thead><tr><th>Component</th><th>Vulnerability</th><th>Severity</th><th>Exploited</th><th>Fixed in</th></tr></thead><tbody>${v.alerts.map(a => `<tr><td>${esc(a.component)} ${esc(a.version)}</td><td>${esc(a.vuln_id)}<br><span class="small muted">${esc(a.aliases.join(', '))}</span></td><td>${esc(a.severity)}</td><td>${a.known_exploited ? 'Yes: triage for Article 14' : 'No'}</td><td>${esc(a.fixed_versions.join(', '))}</td></tr>`).join('')}</tbody></table></div>` : '') +
+      (data.vuln_check_error ? `<p class="muted">Vulnerability lookup: ${esc(data.vuln_check_error)}</p>` : '');
+  } catch (err) { out.textContent = 'Could not read this SBOM: ' + err.message; }
+});
+addProduct();
+}
+</script>
+</body>
+</html>

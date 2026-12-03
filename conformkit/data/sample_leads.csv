@@ -1,0 +1,4 @@
+company,domain,country,category,markets,source,contact_name,contact_email,contact_role,basis,notes
+Good Devices (fictional),good-devices.example,US,smart home hub,EU;UK;AU,sample row - replace with a real public source,Alex Doe,alex@good-devices.example,Head of Product,,demo only
+Partial Devices (fictional),partial-devices.example,GB,smart plug,EU;UK,sample row - replace with a real public source,Sam Roe,sam.roe@partial-devices.example,CTO,,demo only
+Nothing Devices (fictional),nothing-devices.example,DE,baby monitor,EU,sample row - replace with a real public source,Kim Poe,kim@nothing-devices.example,Founder,,demo only - DE needs consent

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conformkit"
+version = "0.1.0"
+description = "Public security-disclosure checks, compliance document drafts and CRA Article 14 tooling for connected-product makers"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []  # the core runs on the Python standard library only
+
+[project.optional-dependencies]
+ai = ["anthropic"]  # optional AI memos and triage notes (conformkit/ai.py)
+
+[project.scripts]
+conformkit = "conformkit.cli:main"
+
+[tool.setuptools]
+packages = ["conformkit"]

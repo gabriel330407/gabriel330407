@@ -1,0 +1,32 @@
+{
+  "company": {
+    "legal_name": "Nothing Devices Ltd (fictional)",
+    "trade_name": "Nothing Devices",
+    "address": "1 Example Street, Example City, EX1 1EX, United Kingdom",
+    "website": "https://nothing-devices.example",
+    "security_email": "security@nothing-devices.example",
+    "languages": ["en"],
+    "ack_days": 5,
+    "update_days": 14,
+    "disclosure_days": 90,
+    "signatory_name": "",
+    "signatory_title": "",
+    "place": "Example City"
+  },
+  "products": [
+    {
+      "name": "BabyCam B1",
+      "model": "B1-2026",
+      "type_batch": "B1-2026 batches from 2026-01",
+      "description": "Wi-Fi baby monitor camera with companion app",
+      "kind": "hardware",
+      "connects": true,
+      "radio": true,
+      "consumer": true,
+      "markets": ["EU", "UK", "AU"],
+      "support_end": "2031-12",
+      "update_mechanism": "automatic over-the-air updates, signed",
+      "intended_purpose": "Remote audio and video monitoring of a sleeping child at home."
+    }
+  ]
+}
